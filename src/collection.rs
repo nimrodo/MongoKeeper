@@ -444,14 +444,23 @@ where
                     Ok(()) => return Ok(value),
                     Err(err) => return Err(err.into()),
                 },
-                Err(err) if is_transient_transaction_error(&err) && Instant::now() < deadline => {
-                    tracing::warn!(error = %err, "transient transaction error, retrying");
-                    let _ = session.abort_transaction().await;
-                    continue;
-                }
                 Err(err) => {
-                    if is_transient_transaction_error(&err) {
-                        tracing::error!(error = %err, "transient transaction error, giving up after retry timeout");
+                    let transient = is_transient_transaction_error(&err);
+                    if transient && Instant::now() < deadline {
+                        tracing::warn!(
+                            collection = self.collection.name(),
+                            error = %err,
+                            "transient transaction error, retrying"
+                        );
+                        let _ = session.abort_transaction().await;
+                        continue;
+                    }
+                    if transient {
+                        tracing::error!(
+                            collection = self.collection.name(),
+                            error = %err,
+                            "transient transaction error, giving up after retry timeout"
+                        );
                     }
                     session.abort_transaction().await?;
                     return Err(err.into());
@@ -467,13 +476,22 @@ where
         loop {
             match session.commit_transaction().await {
                 Ok(()) => return Ok(()),
-                Err(err) if is_unknown_commit_result(&err) && Instant::now() < deadline => {
-                    tracing::warn!(error = %err, "unknown commit result, retrying");
-                    continue;
-                }
                 Err(err) => {
-                    if is_unknown_commit_result(&err) {
-                        tracing::error!(error = %err, "unknown commit result, giving up after retry timeout");
+                    let unknown = is_unknown_commit_result(&err);
+                    if unknown && Instant::now() < deadline {
+                        tracing::warn!(
+                            collection = self.collection.name(),
+                            error = %err,
+                            "unknown commit result, retrying"
+                        );
+                        continue;
+                    }
+                    if unknown {
+                        tracing::error!(
+                            collection = self.collection.name(),
+                            error = %err,
+                            "unknown commit result, giving up after retry timeout"
+                        );
                     }
                     return Err(err);
                 }
